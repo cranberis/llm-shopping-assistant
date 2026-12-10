@@ -6,6 +6,20 @@ from dotenv import load_dotenv
 load_dotenv()
 
 MAX_INPUT_LENGTH = 500
+VALID_PEOPLE_COUNTS = (1, 2, 4, 6)
+VALID_FORMAT_TYPES = ("Список продуктов", "Список + шаги")
+
+
+class AuthenticationError(Exception):
+    """Ошибка авторизации (аналог HTTP 401)."""
+
+    pass
+
+
+class ServerError(Exception):
+    """Внутренняя ошибка сервера (аналог HTTP 500)."""
+
+    pass
 
 
 @dataclass(frozen=True)
@@ -24,12 +38,12 @@ class MockGigaChatClient:
 
     def generate(self, dish: str, people: int, format_type: str) -> str:
         scenario = os.getenv("MOCK_SCENARIO", "success")
-        time.sleep(0.2)  # Имитация сетевой задержки
+        time.sleep(0.2)
 
         if scenario == "auth_error":
-            raise ConnectionRefusedError("401: Invalid API key")
+            raise AuthenticationError("401: Invalid API key")
         if scenario == "server_error":
-            raise RuntimeError("500: Internal Server Error")
+            raise ServerError("500: Internal Server Error")
         if scenario == "timeout":
             raise TimeoutError("Request timed out")
         if scenario == "connection_error":
@@ -39,9 +53,7 @@ class MockGigaChatClient:
         if scenario == "invalid_response":
             return "ERROR: JSON_PARSE_FAIL"
 
-        # Масштабирование продуктов в зависимости от количества человек
-        multiplier = people / 2  # Базовый рецепт на 2 человек
-
+        multiplier = people / 2
         products = (
             f"1. Куриное филе - {500 * multiplier:.0f}г\n"
             f"2. Лук репчатый - {max(1, int(2 * multiplier))} шт\n"
@@ -68,6 +80,10 @@ class MockGigaChatClient:
 def handle_shopping_list(dish: str, people: str, format_type: str) -> LLMResult:
     """Основной обработчик запроса."""
 
+    # Валидация формата ответа
+    if format_type not in VALID_FORMAT_TYPES:
+        return LLMResult(ok=False, message="Некорректный формат ответа.")
+
     # Валидация ввода на стороне сервера
     cleaned_dish = (dish or "").strip()
     if not cleaned_dish:
@@ -86,9 +102,12 @@ def handle_shopping_list(dish: str, people: str, format_type: str) -> LLMResult:
 
     try:
         people_count = int(people)
+        if people_count not in VALID_PEOPLE_COUNTS:
+            return LLMResult(ok=False, message="Некорректное количество человек.")
+
         result = client.generate(cleaned_dish, people_count, format_type)
 
-        if not result.strip():
+        if not result or not result.strip():
             return LLMResult(
                 ok=False,
                 message="Пустой ответ модели. Попробуйте переформулировать вопрос.",
@@ -97,14 +116,14 @@ def handle_shopping_list(dish: str, people: str, format_type: str) -> LLMResult:
         if "ERROR:" in result:
             return LLMResult(
                 ok=False,
-                message="Некорректный ответ модели. Попробуйте переформулировать вопрос.",
+                message="Пустой ответ модели. Попробуйте переформулировать вопрос.",
             )
 
         return LLMResult(ok=True, message=result)
 
-    except ConnectionRefusedError:
+    except AuthenticationError:
         return LLMResult(ok=False, message="Не настроен доступ к сервису.")
-    except RuntimeError:
+    except ServerError:
         return LLMResult(
             ok=False, message="Сервис временно недоступен. Попробуйте позже."
         )
