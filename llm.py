@@ -1,11 +1,10 @@
 import os
+import time
 from dataclasses import dataclass
 from dotenv import load_dotenv
 
-# Загрузка переменных окружения из файла .env
 load_dotenv()
 
-# Ограничение на длину входного текста
 MAX_INPUT_LENGTH = 500
 
 
@@ -18,28 +17,47 @@ class LLMResult:
 
 
 class MockGigaChatClient:
-    """Заглушка GigaChat API для локального тестирования и демонстрации."""
+    """Заглушка GigaChat API. Сценарий ответа управляется переменной MOCK_SCENARIO."""
 
     def __init__(self, api_key: str):
         self.api_key = api_key
 
     def generate(self, dish: str, people: int, format_type: str) -> str:
-        """Имитация запроса к API. Поддерживает симуляцию ошибок через переменные окружения."""
-        error_type = os.getenv("MOCK_ERROR_TYPE")
+        scenario = os.getenv("MOCK_SCENARIO", "success")
+        time.sleep(0.2)  # Имитация сетевой задержки
 
-        if error_type == "4xx":
-            raise RuntimeError("Authentication failed: invalid API key")
-        if error_type == "5xx":
-            raise RuntimeError("Internal Server Error")
-        if error_type == "timeout":
+        if scenario == "auth_error":
+            raise ConnectionRefusedError("401: Invalid API key")
+        if scenario == "server_error":
+            raise RuntimeError("500: Internal Server Error")
+        if scenario == "timeout":
             raise TimeoutError("Request timed out")
+        if scenario == "connection_error":
+            raise ConnectionError("Network unreachable")
+        if scenario == "empty_response":
+            return ""
+        if scenario == "invalid_response":
+            return "ERROR: JSON_PARSE_FAIL"
 
-        # Формирование тестового ответа
+        # Масштабирование продуктов в зависимости от количества человек
+        multiplier = people / 2  # Базовый рецепт на 2 человек
+
         products = (
-            "1. Куриное филе - 500г\n2. Лук репчатый - 2 шт\n3. Специи - по вкусу"
+            f"1. Куриное филе - {500 * multiplier:.0f}г\n"
+            f"2. Лук репчатый - {max(1, int(2 * multiplier))} шт\n"
+            f"3. Морковь - {max(1, int(1 * multiplier))} шт\n"
+            f"4. Специи - по вкусу"
         )
         steps = (
-            "\n\nШаги приготовления:\n1. Нарезать филе.\n2. Обжарить с луком.\n3. Добавить специи."
+            (
+                "\n\nШаги приготовления:\n"
+                "1. Подготовить ингредиенты.\n"
+                "2. Нарезать куриное филе.\n"
+                "3. Обжарить лук до золотистого цвета.\n"
+                "4. Добавить морковь.\n"
+                "5. Добавить курицу и жарить до готовности.\n"
+                "6. Добавить специи."
+            )
             if format_type == "Список + шаги"
             else ""
         )
@@ -48,9 +66,9 @@ class MockGigaChatClient:
 
 
 def handle_shopping_list(dish: str, people: str, format_type: str) -> LLMResult:
-    """Основной обработчик запроса. Валидирует ввод и вызывает API."""
+    """Основной обработчик запроса."""
 
-    # 1. Валидация ввода на стороне клиента (до вызова API)
+    # Валидация ввода на стороне сервера
     cleaned_dish = (dish or "").strip()
     if not cleaned_dish:
         return LLMResult(ok=False, message="Напишите, что хотите приготовить.")
@@ -60,16 +78,13 @@ def handle_shopping_list(dish: str, people: str, format_type: str) -> LLMResult:
             ok=False, message="Слишком длинный текст — сократите или разбейте на части."
         )
 
-    # 2. Проверка наличия ключа API
     api_key = os.getenv("LLM_API_KEY")
     if not api_key:
         return LLMResult(ok=False, message="Не настроен доступ к сервису.")
 
-    # 3. Вызов API (в данном случае мок-клиента)
     client = MockGigaChatClient(api_key)
 
     try:
-        # Преобразуем people в int для передачи в клиент
         people_count = int(people)
         result = client.generate(cleaned_dish, people_count, format_type)
 
@@ -79,9 +94,21 @@ def handle_shopping_list(dish: str, people: str, format_type: str) -> LLMResult:
                 message="Пустой ответ модели. Попробуйте переформулировать вопрос.",
             )
 
+        if "ERROR:" in result:
+            return LLMResult(
+                ok=False,
+                message="Некорректный ответ модели. Попробуйте переформулировать вопрос.",
+            )
+
         return LLMResult(ok=True, message=result)
 
-    except (RuntimeError, TimeoutError):
+    except ConnectionRefusedError:
+        return LLMResult(ok=False, message="Не настроен доступ к сервису.")
+    except RuntimeError:
+        return LLMResult(
+            ok=False, message="Сервис временно недоступен. Попробуйте позже."
+        )
+    except (TimeoutError, ConnectionError):
         return LLMResult(
             ok=False, message="Не удалось получить ответ. Попробуйте ещё раз."
         )
